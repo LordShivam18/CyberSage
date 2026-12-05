@@ -1,0 +1,175 @@
+name: Guardian G0 Regression Reconciliation
+
+on:
+  push:
+    branches:
+      - ci/guardian-g0-readme
+
+permissions:
+  contents: read
+
+concurrency:
+  group: guardian-g0-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  regression:
+    name: Collect and run isolated regression suites
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      APP_ENV: test
+      AUTO_MIGRATE: "false"
+      KAFKA_ENABLED: "false"
+      THREAT_INTEL_EXTERNAL_ENABLED: "false"
+      PYTHONUTF8: "1"
+      PYTHONPATH: ${{ github.workspace }}
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+    steps:
+      - name: Check out exact commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Prepare unique runner scratch space
+        shell: bash
+        run: |
+          set -euo pipefail
+          scratch_dir="$RUNNER_TEMP/cybersage-g0-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          report_dir="$scratch_dir/reports"
+          collection_url="sqlite:///$scratch_dir/collection.sqlite3"
+          root_url="sqlite:///$scratch_dir/root.sqlite3"
+          portable_url="sqlite:///$scratch_dir/portable.sqlite3"
+          guardian_url="sqlite:///$scratch_dir/guardian.sqlite3"
+          mkdir -p "$scratch_dir" "$report_dir"
+          {
+            echo "G0_SCRATCH_DIR=$scratch_dir"
+            echo "G0_REPORT_DIR=$report_dir"
+            echo "COLLECTION_DATABASE_URL=$collection_url"
+            echo "ROOT_DATABASE_URL=$root_url"
+            echo "PORTABLE_DATABASE_URL=$portable_url"
+            echo "GUARDIAN_DATABASE_URL=$guardian_url"
+            echo "DATABASE_URL=$collection_url"
+          } >> "$GITHUB_ENV"
+          printf 'G0 commit: %s\n' "$GITHUB_SHA"
+          printf 'Collection database: %s\n' "$collection_url"
+      - name: Set up supported Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+
+      - name: Create isolated Python environment and install pinned test dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m venv "$G0_SCRATCH_DIR/venv"
+          "$G0_SCRATCH_DIR/venv/bin/python" -m pip install -r backend/requirements.txt
+          "$G0_SCRATCH_DIR/venv/bin/python" -m pip install -e "./portable[dev]" "pytest-timeout==2.4.0"
+          echo "$G0_SCRATCH_DIR/venv/bin" >> "$GITHUB_PATH"
+      - name: Collect all Python test node IDs once
+        id: collect
+        continue-on-error: true
+        env:
+          DATABASE_URL: ${{ env.COLLECTION_DATABASE_URL }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          set +e
+          python -m pytest --collect-only -q --tb=long tests portable/tests guardian/tests 2>&1 | tee "$G0_REPORT_DIR/collection.log"
+          collection_status=$?
+          set -e
+          python guardian_g0_report.py collect \
+            --nodeids "$G0_REPORT_DIR/collection.log" \
+            --output-dir "$G0_REPORT_DIR" \
+            --commit "$GITHUB_SHA" \
+            --database-url "$DATABASE_URL" \
+            --exit-code "$collection_status"
+          exit "$collection_status"
+
+      - name: Record frontend Jest availability
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git ls-files | grep -Eq '^frontend/.+\.(test|spec)\.(js|jsx|ts|tsx)$'; then
+            printf '{"status":"not-run","reason":"Tracked frontend Jest tests exist, but no frontend G0 test command is configured."}\n' > "$G0_REPORT_DIR/frontend-status.json"
+          else
+            printf '{"status":"not-run","reason":"No tracked frontend Jest test files exist at the tested commit."}\n' > "$G0_REPORT_DIR/frontend-status.json"
+          fi
+
+      - name: Run complete root Python suite
+        if: always() && steps.collect.outcome == 'success'
+        continue-on-error: true
+        env:
+          DATABASE_URL: ${{ env.ROOT_DATABASE_URL }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          set +e
+          python -m pytest -vv -ra --tb=long --durations=20 --timeout=180 --timeout-method=signal \
+            --junitxml="$G0_REPORT_DIR/root.junit.xml" tests 2>&1 | tee "$G0_REPORT_DIR/root.log"
+          test_status=$?
+          set -e
+          printf '%s\n' "$test_status" > "$G0_REPORT_DIR/root.exit-code"
+          exit "$test_status"
+
+      - name: Run complete Portable Python suite
+        if: always() && steps.collect.outcome == 'success'
+        continue-on-error: true
+        env:
+          DATABASE_URL: ${{ env.PORTABLE_DATABASE_URL }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          set +e
+          python -m pytest -vv -ra --tb=long --durations=20 --timeout=180 --timeout-method=signal \
+            --junitxml="$G0_REPORT_DIR/portable.junit.xml" portable/tests 2>&1 | tee "$G0_REPORT_DIR/portable.log"
+          test_status=$?
+          set -e
+          printf '%s\n' "$test_status" > "$G0_REPORT_DIR/portable.exit-code"
+          exit "$test_status"
+
+      - name: Run complete Guardian Python suite
+        if: always() && steps.collect.outcome == 'success'
+        continue-on-error: true
+        env:
+          DATABASE_URL: ${{ env.GUARDIAN_DATABASE_URL }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          set +e
+          python -m pytest -vv -ra --tb=long --durations=20 --timeout=180 --timeout-method=signal \
+            --junitxml="$G0_REPORT_DIR/guardian.junit.xml" guardian/tests 2>&1 | tee "$G0_REPORT_DIR/guardian.log"
+          test_status=$?
+          set -e
+          printf '%s\n' "$test_status" > "$G0_REPORT_DIR/guardian.exit-code"
+          exit "$test_status"
+
+      - name: Create G0 machine-readable reports and run summary
+        if: always()
+        shell: bash
+        run: |
+          set +e
+          python guardian_g0_report.py summarize \
+            --output-dir "$G0_REPORT_DIR" \
+            --commit "$GITHUB_SHA" \
+            --root-db "$ROOT_DATABASE_URL" \
+            --portable-db "$PORTABLE_DATABASE_URL" \
+            --guardian-db "$GUARDIAN_DATABASE_URL"
+          report_status=$?
+          if [[ -f "$G0_REPORT_DIR/summary.md" ]]; then
+            cat "$G0_REPORT_DIR/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+            printf '# Guardian G0 regression summary\n\nStatus: INCOMPLETE (collection or reporting did not finish).\n' >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$report_status"
+
+      - name: Upload collection, JUnit, traceback, and summary reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: guardian-g0-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cybersage-g0-${{ github.run_id }}-${{ github.run_attempt }}/reports/
+          if-no-files-found: warn
+          retention-days: 30
