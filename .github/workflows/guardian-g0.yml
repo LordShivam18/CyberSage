@@ -60,6 +60,7 @@ jobs:
           python-version: "3.11"
 
       - name: Create isolated Python environment and install pinned test dependencies
+        id: python_install
         shell: bash
         run: |
           set -euo pipefail
@@ -67,7 +68,7 @@ jobs:
           "$G0_SCRATCH_DIR/venv/bin/python" -m pip install -r backend/requirements.txt
           "$G0_SCRATCH_DIR/venv/bin/python" -m pip install -e "./portable[dev]" "pytest-timeout==2.4.0"
           echo "$G0_SCRATCH_DIR/venv/bin" >> "$GITHUB_PATH"
-      - name: Collect all Python test node IDs once
+      - name: Collect Python node IDs for each suite
         id: collect
         continue-on-error: true
         env:
@@ -76,30 +77,57 @@ jobs:
         run: |
           set -uo pipefail
           set +e
-          python -m pytest --collect-only -q --tb=long tests portable/tests guardian/tests 2>&1 | tee "$G0_REPORT_DIR/collection.log"
-          collection_status=$?
-          set -e
+          python -m pytest --collect-only -q --tb=long --rootdir="$GITHUB_WORKSPACE" tests 2>&1 | tee "$G0_REPORT_DIR/collection-root.log"
+          root_status=$?
+          python -m pytest --collect-only -q --tb=long --rootdir="$GITHUB_WORKSPACE" portable/tests 2>&1 | tee "$G0_REPORT_DIR/collection-portable.log"
+          portable_status=$?
+          python -m pytest --collect-only -q --tb=long --rootdir="$GITHUB_WORKSPACE" guardian/tests 2>&1 | tee "$G0_REPORT_DIR/collection-guardian.log"
+          guardian_status=$?
           python guardian_g0_report.py collect \
-            --nodeids "$G0_REPORT_DIR/collection.log" \
+            --root-nodeids "$G0_REPORT_DIR/collection-root.log" \
+            --portable-nodeids "$G0_REPORT_DIR/collection-portable.log" \
+            --guardian-nodeids "$G0_REPORT_DIR/collection-guardian.log" \
+            --root-exit-code "$root_status" \
+            --portable-exit-code "$portable_status" \
+            --guardian-exit-code "$guardian_status" \
             --output-dir "$G0_REPORT_DIR" \
             --commit "$GITHUB_SHA" \
-            --database-url "$DATABASE_URL" \
-            --exit-code "$collection_status"
-          exit "$collection_status"
+            --database-url "$DATABASE_URL"
+          report_status=$?
+          if [[ "$root_status" -ne 0 || "$portable_status" -ne 0 || "$guardian_status" -ne 0 || "$report_status" -ne 0 ]]; then
+            exit 1
+          fi
 
-      - name: Record frontend Jest availability
-        if: always()
+      - name: Set up Node.js for the existing Jest suite
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install locked frontend test dependencies
+        id: frontend_install
+        continue-on-error: true
         shell: bash
         run: |
           set -euo pipefail
-          if git ls-files | grep -Eq '^frontend/.+\.(test|spec)\.(js|jsx|ts|tsx)$'; then
-            printf '{"status":"not-run","reason":"Tracked frontend Jest tests exist, but no frontend G0 test command is configured."}\n' > "$G0_REPORT_DIR/frontend-status.json"
-          else
-            printf '{"status":"not-run","reason":"No tracked frontend Jest test files exist at the tested commit."}\n' > "$G0_REPORT_DIR/frontend-status.json"
-          fi
+          npm ci --prefix frontend
 
+      - name: Run frontend Jest suite once
+        if: always() && steps.frontend_install.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -uo pipefail
+          set +e
+          CI=true npm test --prefix frontend -- --watchAll=false --json --outputFile="$G0_REPORT_DIR/frontend-jest.json" \
+            2>&1 | tee "$G0_REPORT_DIR/frontend-jest.log"
+          frontend_status=$?
+          set -e
+          printf '%s\n' "$frontend_status" > "$G0_REPORT_DIR/frontend.exit-code"
+          exit "$frontend_status"
       - name: Run complete root Python suite
-        if: always() && steps.collect.outcome == 'success'
+        if: always() && steps.python_install.outcome == 'success'
         continue-on-error: true
         env:
           DATABASE_URL: ${{ env.ROOT_DATABASE_URL }}
@@ -115,7 +143,7 @@ jobs:
           exit "$test_status"
 
       - name: Run complete Portable Python suite
-        if: always() && steps.collect.outcome == 'success'
+        if: always() && steps.python_install.outcome == 'success'
         continue-on-error: true
         env:
           DATABASE_URL: ${{ env.PORTABLE_DATABASE_URL }}
@@ -131,7 +159,7 @@ jobs:
           exit "$test_status"
 
       - name: Run complete Guardian Python suite
-        if: always() && steps.collect.outcome == 'success'
+        if: always() && steps.python_install.outcome == 'success'
         continue-on-error: true
         env:
           DATABASE_URL: ${{ env.GUARDIAN_DATABASE_URL }}
