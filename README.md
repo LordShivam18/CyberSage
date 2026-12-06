@@ -1,8 +1,21 @@
-# AI-Assisted Network Detection and Response Platform
+# CyberSage — AI-Assisted Network Detection, Investigation and Response Platform
 
 This repository is a portfolio-grade defensive security platform built from the original AI-enhanced threat detector. It keeps the legacy synthetic `/predict` and `/alerts` behavior while adding normalized telemetry ingestion, hybrid detections, explainable alert risk, incident correlation, role-protected analyst actions, and a SOC-style React dashboard.
 
-This project is for authorized defensive lab and learning use only. It does not perform blocking, exploitation, malware execution, persistence, credential attacks, or offensive actions.
+This project is for authorized defensive lab and learning use only. Through Guardian, a deployment may perform narrowly scoped, explicitly authorized defensive actions such as approved process termination, approved destination blocking, and approved disabling of persistence entries, subject to authorization, safety gates, target validation, operator accountability, and the capabilities available in that deployment. CyberSage does not perform exploitation, malware execution, credential attacks, unauthorized persistence, or offensive actions. This scope does not mean response capabilities have been live-verified or are production-ready.
+
+CyberSage is a unified defensive platform that brings together:
+
+1. Network telemetry collection and ingestion.
+2. AI-assisted and hybrid threat detection.
+3. Explainable risk scoring and incident correlation.
+4. SOC investigation and analyst workflows.
+5. Endpoint security through Guardian.
+6. Narrowly scoped, explicitly authorized defensive response.
+7. Model governance and threat intelligence.
+8. Offline security assessments through CyberSage-Portable.
+9. Secure deployment, maintenance, monitoring, and recovery.
+10. Evidence-based controlled operational pilots.
 
 ## What It Does
 
@@ -13,6 +26,7 @@ This project is for authorized defensive lab and learning use only. It does not 
 - Correlates alerts into deterministic incidents using source, destination, attack family, time window, indicators, and MITRE techniques.
 - Provides versioned `/api/v1/*` APIs, WebSocket updates, legacy compatibility endpoints, and a dark SOC dashboard.
 - Uses migration-controlled database changes and separates the FastAPI API process from the Kafka detection worker.
+- Integrates Guardian for endpoint telemetry, host identity, durable synchronization, risk and policy evaluation, operator-authorized response, and audit evidence; implementation status and validation limits are described below.
 
 ## Architecture
 
@@ -35,6 +49,8 @@ flowchart LR
 ```
 
 The FastAPI service serves HTTP/WebSocket APIs only. Long-running Kafka consumption is handled by `python -m backend.worker`.
+
+Guardian is CyberSage's endpoint subsystem. Its agent sends Windows endpoint telemetry to the backend's Guardian APIs, where events can join the existing detection, risk, incident, audit, and SOC workflows. Guardian complements the Kafka, Zeek, Suricata, AI detection, and analyst components; it does not replace them.
 
 ## Repository Layout
 
@@ -116,6 +132,29 @@ The built-in development gates require held-out macro F1 of at least `0.50`, mac
 - JWT auth protects analyst workflow updates, incident changes, threat-intel lookup, and audit-event reads.
 - Passwords are hashed with PBKDF2-HMAC-SHA256 and per-user random salts.
 - CORS is configured through `CORS_ORIGINS`.
+
+## Guardian Endpoint Detection and Response
+
+Guardian is the CyberSage endpoint detection and response subsystem. Its Windows agent is designed to collect process and network telemetry, retain persistent agent and host identity, protect local state, and place events in a durable queue. Synchronization retries delivery and acknowledges events individually so a failed event does not silently acknowledge the rest of a batch. The backend connects Guardian events to CyberSage detection and incident handling, risk and policy evaluation, role-protected analyst workflows, and audit records. Agent health and service operations are part of the subsystem's operational scope.
+
+Guardian supports narrowly scoped defensive response only where the deployment has the relevant capability and policy. The authorization model is:
+
+- **Monitoring mode:** collect telemetry, detect and evaluate risk, and support investigation. No response action executes.
+- **Approved-manual mode:** a human approval is required for each applicable action. Immediately before execution, the system must revalidate the actor identity, target, authorization scope, policy version, and approval. The result, verification outcome, and audit evidence must be recorded.
+- **Bounded pre-authorization:** disabled by default. It is limited to a narrow, explicitly approved use case and requires sufficient controlled-pilot evidence and explicit human authorization. The authorization must bound allowed actions and targets, risk limits, duration, execution limits, cooldowns, verification, rollback requirements, and revocation.
+- **Global autonomy:** disabled. AI may assist with detection, explanations, prioritization, and recommendations; it cannot authorize actions, grant itself permissions, expand a scope, or bypass human approvals and safety gates.
+
+The approved defensive action scope can include process termination, destination blocking, and disabling a persistence entry. Every action remains subject to operator accountability, authorization, safety gates, target validation, and deployment capability. Verification and rollback are performed where supported. The authorization contract requires immutable audit evidence for attempted and completed actions; this documentation does not establish that a deployed audit store or response path has been validated.
+
+### Guardian phases and validation status
+
+- **Phase 5 Slice 4:** bounded authorization and pre-authorized execution are implemented; controlled operational evidence is still required.
+- **Phase 6:** the persistent Windows agent and telemetry implementation is present. Windows ACL and service-identity questions remain unresolved, and live ETW collection has not been established by the current test harness.
+- **Phase 7:** detection, authorization, response, verification, and audit components are implemented, but the current end-to-end harness does not exercise the full live pipeline. Its tests are not live integration evidence.
+- **Phase 8:** secure deployment, signed-release procedures, configuration, upgrades, rollback, retention, health, and operations have implementation or planning coverage. Signed-release verification and real deployment/rollback have not been validated.
+- **Phase 9:** controlled-pilot measurement, operational evidence, and progression gates remain future work. No pilot success is claimed.
+
+Implementation status describes repository code and plans; it does not imply live Windows validation, production readiness, or successful pilot evidence.
 
 ## Environment Variables
 
